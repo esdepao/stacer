@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Stacking Towers</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111827; }
+  body { font-family: system-ui, sans-serif; color: #fff; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: pointer; }
+  #hud { position: fixed; top: 24px; left: 0; right: 0; text-align: center; pointer-events: none; text-shadow: 0 2px 8px #0008; }
+  #score { font-size: 56px; font-weight: 800; line-height: 1; }
+  #best { opacity: .7; margin-top: 4px; }
+  #msg { font-size: 20px; margin-top: 24px; white-space: pre-line; line-height: 1.6; }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Stacking Towers game"></canvas>
+<div id="hud">
+  <div id="score">0</div>
+  <div id="best"></div>
+  <div id="msg" aria-live="polite"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const msgEl = document.getElementById('msg');
+
+const W = 400;            // width of the play field in game units
+const H = 32;             // block height
+const BASE_WIDTH = 200;
+const SNAP = 5;           // drops this close count as perfect
+
+let blocks, moving, debris, state, camera, streak, overAt;
+let viewH = 700, scale = 1, offsetX = 0;
+let best = 0;
+try { best = Number(localStorage.getItem('stackingTowersBest')) || 0; } catch {}
+
+function reset() {
+  blocks = [{ x: (W - BASE_WIDTH) / 2, w: BASE_WIDTH }];
+  moving = null;
+  debris = [];
+  state = 'ready';
+  camera = 0;
+  streak = 0;
+  scoreEl.textContent = '0';
+  bestEl.textContent = 'Best: ' + best;
+  msgEl.textContent = 'Tap, click or press Space to start';
+}
+
+function spawn() {
+  const w = blocks[blocks.length - 1].w;
+  const fromLeft = blocks.length % 2 === 1;
+  moving = {
+    x: fromLeft ? 0 : W - w,
+    w,
+    dir: fromLeft ? 1 : -1,
+    speed: Math.min(170 + blocks.length * 6, 420)  // units per second
+  };
+}
+
+function drop() {
+  const top = blocks[blocks.length - 1];
+  const level = blocks.length;
+  let x = moving.x;
+  const diff = x - top.x;
+
+  if (Math.abs(diff) <= SNAP) {
+    x = top.x;
+    streak++;
+    // Three perfect drops in a row win back a little width
+    const w = streak >= 3 ? Math.min(top.w + 12, BASE_WIDTH) : top.w;
+    x -= (w - top.w) / 2;
+    blocks.push({ x, w });
+    msgEl.textContent = 'Perfect!' + (streak > 1 ? ' x' + streak : '');
+  } else {
+    streak = 0;
+    msgEl.textContent = '';
+    const overlap = top.w - Math.abs(diff);
+    if (overlap <= 0 || moving.w - Math.abs(diff) <= 0) return gameOver(level);
+    const keepX = Math.max(x, top.x);
+    const cutX = diff > 0 ? keepX + overlap : x;
+    blocks.push({ x: keepX, w: overlap });
+    debris.push({ x: cutX, w: Math.abs(diff), level, fall: 0, v: 0 });
+  }
+
+  scoreEl.textContent = blocks.length - 1;
+  spawn();
+}
+
+function gameOver(level) {
+  debris.push({ x: moving.x, w: moving.w, level, fall: 0, v: 0 });
+  moving = null;
+  state = 'over';
+  overAt = performance.now();
+  const score = blocks.length - 1;
+  const isRecord = score > best;
+  if (isRecord) {
+    best = score;
+    try { localStorage.setItem('stackingTowersBest', best); } catch {}
+  }
+  bestEl.textContent = 'Best: ' + best;
+  msgEl.textContent = (isRecord ? 'New best!' : 'Game over') + '\nTap or press Space to play again';
+}
+
+function act() {
+  if (state === 'ready') {
+    state = 'playing';
+    msgEl.textContent = '';
+    spawn();
+  } else if (state === 'playing') {
+    drop();
+  } else if (performance.now() - overAt > 500) {  // ignore frantic extra taps
+    reset();
+  }
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  canvas.width = cw * dpr;
+  canvas.height = ch * dpr;
+  scale = Math.min(cw / W, ch / 600);
+  viewH = ch / scale;
+  offsetX = (cw - W * scale) / 2;
+}
+
+// Screen y of the top edge of a block at the given level
+const levelY = level => viewH - 80 - (level + 1) * H + camera;
+
+function drawBlock(x, y, w, level) {
+  const hue = (200 + level * 9) % 360;
+  ctx.fillStyle = `hsl(${hue} 70% 58%)`;
+  ctx.fillRect(x, y, w, H);
+  ctx.fillStyle = `hsl(${hue} 80% 72%)`;
+  ctx.fillRect(x, y, w, 5);
+}
+
+function update(dt) {
+  if (moving) {
+    moving.x += moving.dir * moving.speed * dt;
+    if (moving.x <= 0) { moving.x = 0; moving.dir = 1; }
+    if (moving.x + moving.w >= W) { moving.x = W - moving.w; moving.dir = -1; }
+  }
+  for (const d of debris) {
+    d.v += 1400 * dt;
+    d.fall += d.v * dt;
+  }
+  debris = debris.filter(d => levelY(d.level) + d.fall < viewH);
+
+  // Scroll so the top of the tower stays a bit below the middle
+  const target = Math.max(0, (blocks.length + 1) * H + 80 - viewH * 0.55);
+  camera += (target - camera) * Math.min(1, dt * 6);
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offsetX, 0);
+
+  blocks.forEach((b, i) => drawBlock(b.x, levelY(i), b.w, i));
+  debris.forEach(d => drawBlock(d.x, levelY(d.level) + d.fall, d.w, d.level));
+  if (moving) drawBlock(moving.x, levelY(blocks.length), moving.w, blocks.length);
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); act(); });
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    if (!e.repeat) act();
+  }
+});
+window.addEventListener('resize', resize);
+
+resize();
+reset();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
